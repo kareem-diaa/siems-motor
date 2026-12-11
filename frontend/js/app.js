@@ -1,23 +1,27 @@
-// P0 page: live values, the source badge and the simulated-data banner.
+// App shell: top bar, banner, navigation, live connection and the hash router.
 
-import { kpiCard, labelledText } from "./ui.js";
+import { api } from "./api.js";
+import { el } from "./ui.js";
+import { initTheme } from "./theme.js";
+import { pushReading, setHealth, setSilent, store, subscribe } from "./store.js";
 import { connectLive } from "./ws.js";
 
-const KPIS = [
-  { key: "va", title: "Voltage A", unit: "V", digits: 1 },
-  { key: "vb", title: "Voltage B", unit: "V", digits: 1 },
-  { key: "vc", title: "Voltage C", unit: "V", digits: 1 },
-  { key: "freq", title: "Frequency", unit: "Hz", digits: 2 },
-  { key: "ia", title: "Current A", unit: "A", digits: 2 },
-  { key: "ib", title: "Current B", unit: "A", digits: 2 },
-  { key: "ic", title: "Current C", unit: "A", digits: 2 },
-  { key: "pf", title: "Power factor", unit: "", digits: 2 },
-  { key: "p_w", title: "Active power", unit: "W", digits: 0 },
-  { key: "energy_kwh", title: "Energy since start", unit: "kWh", digits: 3 },
-  { key: "rpm", title: "Speed", unit: "rpm", digits: 0 },
-  { key: "vib_rms", title: "Vibration (RMS)", unit: "g", digits: 3 },
-  { key: "temp_c", title: "Motor temperature", unit: "°C", digits: 1 },
-  { key: "temp_amb_c", title: "Ambient temperature", unit: "°C", digits: 1 },
+import * as overview from "./pages/overview.js";
+import * as trends from "./pages/trends.js";
+import * as overlay from "./pages/overlay.js";
+import * as alerts from "./pages/alerts.js";
+import * as energy from "./pages/energy.js";
+import * as report from "./pages/report.js";
+import * as settings from "./pages/settings.js";
+
+const PAGES = [
+  ["overview", "Live Overview", overview],
+  ["trends", "Trends", trends],
+  ["overlay", "Baseline vs Live", overlay],
+  ["alerts", "Alerts", alerts],
+  ["energy", "Energy, Cost & CO₂", energy],
+  ["report", "Fault Test Report", report],
+  ["settings", "Settings", settings],
 ];
 const SOURCE_BADGES = {
   simulator: "SIMULATOR",
@@ -27,53 +31,81 @@ const SOURCE_BADGES = {
 };
 
 const $ = (id) => document.getElementById(id);
-let cards = {};
-let shownClaim;
+let current = null;
 
-function showMessage(text) {
-  $("message").textContent = text;
-  $("message").hidden = !text;
+// ---- top bar and banner (re-drawn on every store update) ----
+
+function drawShell() {
+  const { health, latest, silent } = store;
+  const source = health?.source;
+  $("source-badge").textContent = silent || !latest ? "NO DATA" : (SOURCE_BADGES[latest.source] ?? latest.source);
+  $("conn-dot").classList.toggle("on", !silent);
+
+  const banner = $("banner");
+  const simulated = source === "simulator" || (!silent && latest?.claim === "Simulated");
+  const replay = !silent && latest?.source === "replay" && latest?.claim === "Measured";
+  banner.hidden = !(simulated || replay);
+  banner.className = simulated ? "simulated" : "replay";
+  banner.textContent = simulated
+    ? "SIMULATED DATA: not a real measurement"
+    : "REPLAY: recorded lab run (Measured), not live";
+
+  drawMotor(health);
 }
 
-/** Build the cards for one claim label. Without a label no number may be shown. */
-function buildCards(claim) {
-  shownClaim = claim;
-  cards = {};
-  $("kpis").replaceChildren();
-  if (!claim) {
-    showMessage("— Start a real-test session to show values from this sensor kit.");
-    return;
+let motorKey = "";
+function drawMotor(health) {
+  const p = health?.simulator?.profile;
+  const key = JSON.stringify(p ?? null);
+  if (key === motorKey) return;
+  motorKey = key;
+  if (!p) return $("motor").replaceChildren();
+  // A hand-typed nameplate is an "Unverified input", never a claim (CLAUDE.md §2 rule 7).
+  const text = `${p.name}: ${p.rated_kw} kW, ${p.rated_v_ll} V ${p.connection}, ${p.rated_i} A, ${p.rated_rpm} rpm `;
+  $("motor").replaceChildren(text, p.verified ? "" : el("span", { class: "unverified", text: "Unverified input" }));
+}
+
+// ---- router ----
+
+function buildNav() {
+  $("nav").replaceChildren(...PAGES.map(([id, title]) => el("a", { href: `#/${id}`, "data-page": id, text: title })));
+}
+
+function route() {
+  const id = location.hash.replace("#/", "") || "overview";
+  const page = PAGES.find(([name]) => name === id) ?? PAGES[0];
+  current?.unmount?.();
+  for (const link of $("nav").children) link.classList.toggle("active", link.dataset.page === page[0]);
+  const root = $("page");
+  root.replaceChildren();
+  try {
+    current = page[2].mount(root, { store, api, subscribe }) ?? null;
+  } catch (error) {
+    current = null;
+    root.replaceChildren(el("p", { class: "empty", text: `This page failed to load: ${error.message}` }));
+    console.error(error);
   }
-  for (const { key, ...options } of KPIS) {
-    cards[key] = kpiCard({ ...options, claim });
-    $("kpis").append(cards[key].element);
+}
+
+// ---- start ----
+
+async function pollHealth() {
+  try {
+    setHealth(await api.get("/api/health"));
+  } catch {
+    // server not reachable: the connection dot already shows it
   }
-  showMessage("");
 }
 
-async function showMotor() {
-  const { simulator, claim } = await (await fetch("/api/health")).json();
-  if (!simulator) return;
-  const p = simulator.profile;
-  const status = p.verified ? "" : " (placeholder nameplate, not verified)";
-  const text =
-    `${p.name}: ${p.rated_kw} kW, ${p.rated_v_ll} V ${p.connection}, ` +
-    `${p.rated_i} A, ${p.rated_rpm} rpm${status}`;
-  $("motor").replaceChildren(labelledText({ text, claim }));
-}
-
-function onReading({ reading, source, claim }) {
-  $("source-badge").textContent = SOURCE_BADGES[source];
-  $("simulated-banner").hidden = claim !== "Simulated";
-  if (claim !== shownClaim) buildCards(claim);
-  for (const [key, card] of Object.entries(cards)) card.set(reading[key]);
-}
-
-/** Old numbers must not look live, so they disappear when the data stops. */
-function onSilence() {
-  $("source-badge").textContent = "NO DATA";
-  for (const card of Object.values(cards)) card.set(null);
-}
-
-connectLive({ onReading, onSilence });
-showMotor();
+initTheme($("theme-toggle"));
+buildNav();
+subscribe(drawShell);
+connectLive({
+  onReading: (message) => {
+    if (message.type === "reading") pushReading(message);
+  },
+  onSilence: setSilent,
+});
+pollHealth().then(route);
+setInterval(pollHealth, 2000);
+window.addEventListener("hashchange", route);
