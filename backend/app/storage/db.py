@@ -171,6 +171,23 @@ class Database:
         with self._lock:
             return [tuple(row) for row in self._conn.execute(sql, (session_id,))]
 
+    def add_model(self, row: dict) -> None:
+        """Register a trained model: id, profile, session_id, path, claim, created, card (JSON)."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                """INSERT OR REPLACE INTO models (id, profile, session_id, path, claim, created, card)
+                   VALUES (:id, :profile, :session_id, :path, :claim, :created, :card)""",
+                row,
+            )
+
+    def latest_model(self, profile: str) -> dict | None:
+        """The newest model of a motor profile, or None."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM models WHERE profile = ? ORDER BY created DESC LIMIT 1", (profile,)
+            ).fetchone()
+        return dict(row) if row else None
+
     def _migrate(self) -> None:
         """Bring a database made by an earlier phase up to date."""
         columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(readings)")}

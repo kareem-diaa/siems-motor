@@ -1,16 +1,20 @@
 """The running system: one source → tag → label → alerts → store → push to browsers."""
 
 import asyncio
+import json
 import logging
 import time
 import uuid
 from contextlib import suppress
+from pathlib import Path
 
+from backend.app.analytics import calibration as calib
+from backend.app.analytics import health as hl
 from backend.app.analytics.rules import RuleEngine
-from backend.app.analytics.series import derive_one
-from backend.app.analytics.state import StateThresholds, StateTracker
+from backend.app.analytics.series import Frame, derive_one
+from backend.app.analytics.state import StateTracker
 from backend.app.bus import Bus
-from backend.app.claims import SourceKind, data_claim
+from backend.app.claims import Claim, SourceKind, data_claim
 from backend.app.config import Settings
 from backend.app.schema import Alert, Reading, Session, SessionStart
 from backend.app.sources.base import Source
@@ -20,6 +24,10 @@ from backend.app.storage.db import Database, StoredReading
 log = logging.getLogger(__name__)
 
 FLUSH_EVERY_S = 1.0
+
+
+class ModelRefused(Exception):
+    """A model cannot be trained from the chosen session; the message says why."""
 
 
 class SessionConflict(Exception):
@@ -53,9 +61,17 @@ class Runtime:
         self.accepted = 0
         self.storage_errors = 0
         self.source_error: str | None = None
-        rated = settings.motor_rated_a or LAB_MOTOR.rated_i  # TODO(VERIFY) real nameplate
-        self.tracker = StateTracker(StateThresholds(rated_i=rated))
+        # Until a healthy baseline is trained, the nameplate is the only reference.
+        # TODO(VERIFY): the real lab motor's nameplate (kW, V, A, rpm).
+        rated = settings.motor_rated_a or LAB_MOTOR.rated_i
+        self.profile_name = LAB_MOTOR.name
+        self.calibration = calib.from_nameplate(rated, LAB_MOTOR.rated_v_ll, LAB_MOTOR.rated_pf)
+        self.model: hl.HealthModel | None = None
+        self.health = hl.HealthEngine()
+        self.health_latest: dict | None = None
+        self.tracker = StateTracker(self.calibration.thresholds)
         self.rules = RuleEngine()
+        self.rules.set_calibration(self.calibration.idle_limit_w, self.calibration.idle_min_s)
         self.alerts: dict[str, Alert] = {}  # alerts of this run, oldest first
         self._alert_buffer: dict[str, Alert] = {}
         self._last_reading: Reading | None = None
@@ -68,6 +84,7 @@ class Runtime:
         """Open the database and start streaming."""
         self.db = await asyncio.to_thread(Database, self.settings.db_file)
         self.run_started_rx = time.time()
+        await self._load_saved_model()
         await self.source.start()
         self._tasks = [
             asyncio.create_task(self._ingest()),
@@ -115,6 +132,77 @@ class Runtime:
             await self.flush()
             await asyncio.to_thread(self.db.end_session, session_id, time.time())
             return await asyncio.to_thread(self.db.get_session, session_id)
+
+    def apply_model(self, model: hl.HealthModel | None) -> None:
+        """Use a trained model: its calibration replaces the nameplate for the motor state and
+        the idle limits, and live scoring starts from a clean window."""
+        self.model = model
+        self.health_latest = None
+        if model is not None:
+            self.calibration = model.calibration
+        self.tracker = StateTracker(self.calibration.thresholds)
+        self.rules.set_calibration(self.calibration.idle_limit_w, self.calibration.idle_min_s)
+        self.health.set_model(model)
+
+    async def train_model(self, session_id: str) -> hl.HealthModel:
+        """Train from a healthy session, save the model and card, and start using it.
+
+        Raises LookupError (no such session) or ModelRefused (the session cannot be a baseline).
+        """
+        session = await asyncio.to_thread(self.db.get_session, session_id)
+        if session is None:
+            raise LookupError(f"no such session: {session_id}")
+        if session.condition != "healthy":
+            raise ModelRefused(
+                f"Only a session marked healthy can be the baseline; "
+                f"'{session.name}' is marked {session.condition}."
+            )
+        if session.claim is None:
+            raise ModelRefused("The baseline session has no data, so it has no claim label.")
+        await self.flush()
+        rows = await asyncio.to_thread(self.db.readings, session_id=session_id)
+        try:
+            model = await asyncio.to_thread(
+                hl.train,
+                Frame.from_rows(rows),
+                profile=self.profile_name,
+                session_id=session_id,
+                claim=session.claim.value,
+            )
+        except hl.TrainingError as error:
+            raise ModelRefused(str(error)) from error
+        path, _ = await asyncio.to_thread(hl.save, model, self.settings.models_dir)
+        await asyncio.to_thread(
+            self.db.add_model,
+            {
+                "id": uuid.uuid4().hex[:8],
+                "profile": hl.slugify(self.profile_name),
+                "session_id": session_id,
+                "path": str(path),
+                "claim": session.claim.value,
+                "created": model.card["trained_at"],
+                "card": json.dumps(model.card),
+            },
+        )
+        self.apply_model(model)
+        return model
+
+    async def _load_saved_model(self) -> None:
+        """Use the newest saved model of this motor profile, if its file is still there."""
+        row = await asyncio.to_thread(self.db.latest_model, hl.slugify(self.profile_name))
+        if row is None:
+            return
+        try:
+            self.apply_model(await asyncio.to_thread(hl.load, Path(row["path"])))
+        except Exception:
+            log.exception("could not load the saved model %s; using the nameplate", row["path"])
+
+    def health_claim(self, live: Claim | None) -> Claim | None:
+        """Claim of a health number: Simulated if the live data or the baseline was simulated."""
+        if live is None or self.model is None:
+            return None
+        base = self.model.card["baseline_claim"]
+        return Claim.SIMULATED if Claim.SIMULATED in (live, base) else live
 
     def ack_alert(self, alert_id: str) -> Alert:
         """Mark an alert as seen. Raises KeyError for an unknown id."""
@@ -178,6 +266,14 @@ class Runtime:
         for alert in self.rules.update(reading, derived, claim, stored.session_id):
             self.alerts[alert.id] = alert
             self._alert_changed(alert)
+        result = self.health.update(reading)
+        if result is not None:
+            result["claim"] = self.health_claim(claim)
+            self.health_latest = result
+            self.bus.publish(result)
+            for alert in self.rules.update_health(result, claim, stored.session_id):
+                self.alerts[alert.id] = alert
+                self._alert_changed(alert)
 
     def _alert_changed(self, alert: Alert) -> None:
         self._alert_buffer[alert.id] = alert

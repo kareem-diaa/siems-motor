@@ -83,3 +83,61 @@ def test_over_temperature_is_critical():
     assert [(a.type, a.severity, a.session_id) for a in opened] == [
         ("over_temperature", "critical", "s1")
     ]
+
+
+# ---- idle running and health drop (P2) ----
+
+
+def idle_run(limit_w=400.0, min_s=20.0) -> Run:
+    run = Run()
+    run.engine.set_calibration(limit_w, min_s)
+    return run
+
+
+def test_idle_alert_opens_after_20_s_and_closes_when_load_returns():
+    run = idle_run()
+    run.go(30)
+    run.model.inject(Fault(type=FaultType.IDLE_RUNNING, severity=1, ramp_s=0))
+    run.go(15)
+    assert of_type(run, "idle_running") == []  # not 20 s yet
+    run.go(15)
+    (alert,) = of_type(run, "idle_running")
+    assert alert.ended is None and "Consistent with idle running" in alert.explanation
+    assert alert.claim is Claim.SIMULATED
+    run.model.clear_faults()
+    run.go(20)
+    assert alert.ended is not None and "Lasted" in alert.explanation
+
+
+def test_idle_never_fires_in_a_healthy_duty_cycle_or_without_a_limit():
+    run = idle_run()
+    run.go(4 * CYCLE_S)
+    assert of_type(run, "idle_running") == []
+    none = Run()  # no calibration given: idle detection is off, not guessed
+    none.model.inject(Fault(type=FaultType.IDLE_RUNNING, severity=1, ramp_s=0))
+    none.go(60)
+    assert of_type(none, "idle_running") == []
+
+
+def health_result(score, band, ts, status="ok"):
+    return {"status": status, "score": score, "band": band, "ts": ts,
+            "contributors": [{"significant": True, "text": "Vibration RMS +240 % vs normal"}]}
+
+
+def test_health_alert_needs_three_alert_windows_in_a_row():
+    engine = RuleEngine()
+    opened = []
+    for i, score in enumerate([90, 40, 40, 90, 40, 40, 40]):  # 2 low, a recovery, then 3 low
+        band = "Alert" if score < 50 else "Healthy"
+        opened += engine.update_health(health_result(score, band, 100.0 + 5 * i), Claim.SIMULATED, None)
+    assert [a.type for a in opened] == ["health_drop"]
+    assert opened[0].started == 125.0 + 5  # the third window of the second run
+    assert "Vibration RMS +240 %" in opened[0].explanation
+
+
+def test_windows_without_a_score_neither_open_nor_close_the_health_alert():
+    engine = RuleEngine()
+    for i in range(3):
+        engine.update_health(health_result(30, "Alert", float(i)), Claim.SIMULATED, None)
+    paused = engine.update_health(health_result(None, None, 9.0, status="not_steady"), Claim.SIMULATED, None)
+    assert paused == []

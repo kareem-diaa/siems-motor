@@ -42,6 +42,11 @@ class Settings(BaseSettings):
         return value
 
     @property
+    def models_dir(self) -> Path:
+        """Where trained models are saved (next to the database)."""
+        return self.db_file.parent / "models"
+
+    @property
     def db_file(self) -> Path:
         """Database path; relative paths are resolved from the repo root."""
         return self.db_path if self.db_path.is_absolute() else REPO_ROOT / self.db_path

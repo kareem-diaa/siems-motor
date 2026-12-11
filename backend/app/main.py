@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
-from backend.app.api import routes_data, routes_live, routes_sessions, routes_sim, ws
+from backend.app.api import routes_data, routes_live, routes_model, routes_sessions, routes_sim, ws
 from backend.app.config import REPO_ROOT, Settings
 from backend.app.runtime import Runtime
 
@@ -30,7 +30,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # /docs and /redoc load their assets from a CDN, so they are off (CLAUDE.md §1).
     app = FastAPI(title="SIEMS monitor", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.runtime = runtime
-    for module in (routes_live, routes_sim, routes_sessions, routes_data, ws):
+    for module in (routes_live, routes_sim, routes_sessions, routes_data, routes_model, ws):
         app.include_router(module.router)
     app.mount("/", StaticFiles(directory=REPO_ROOT / "frontend", html=True), name="frontend")
     return app

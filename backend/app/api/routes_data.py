@@ -154,14 +154,26 @@ async def overlay(
 
 @router.get("/energy")
 async def energy(runtime: RuntimeDep, scope: str = LIVE) -> dict:
-    """Energy, cost and CO₂ of a scope, from the locked constants."""
+    """Energy, cost and CO₂ of a scope, from the locked constants.
+
+    Idle energy uses the calibration in use (baseline, or the unverified nameplate before one
+    exists). `claim` covers the measured numbers; `energy.projection` is always Projected.
+    """
     loaded = await load_scope(runtime, scope)
+    cal = runtime.calibration
     return {
         "scope": scope,
         "name": loaded.name,
         "claim": loaded.claim,
-        "energy": session_energy(loaded.frame),
+        "energy": session_energy(loaded.frame, cal),
+        "calibration": {"source": cal.source, "unverified": cal.source == "nameplate"},
     }
+
+
+@router.get("/energy/session/{session_id}")
+async def session_energy_route(session_id: str, runtime: RuntimeDep) -> dict:
+    """Energy, cost, CO₂, idle waste and the annual projection of one recorded session."""
+    return await energy(runtime, session_id)
 
 
 def _feature_stats(frame: Frame) -> tuple[dict, int]:
