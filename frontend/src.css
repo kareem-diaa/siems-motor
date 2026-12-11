@@ -1,0 +1,8 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Tailwind's display utilities would otherwise win over the hidden attribute. */
+[hidden] {
+  display: none !important;
+}
