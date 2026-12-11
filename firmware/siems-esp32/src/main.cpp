@@ -5,11 +5,16 @@
 //   real env: PZEM-004T, SCT-013 clamp, MPU6050, DS18B20, pulse RPM; each switched in config.h
 #include <Arduino.h>
 #include <math.h>
+#include <string.h>
 
 #if __has_include("config.h")
 #include "config.h"
 #else
 #include "config.example.h"
+#endif
+
+#ifndef MOCK_INJECT_BAD
+#define MOCK_INJECT_BAD 0
 #endif
 
 #if MOCK_SENSORS
@@ -30,20 +35,26 @@ static uint32_t nextReportMs = 0;
 static char line[512];
 static size_t lineLen = 0;
 
-static void addNum(const char *key, float value, uint8_t decimals) {
-  if (isnan(value) || isinf(value) || lineLen >= sizeof(line) - 40) return;  // omit, never send 0
+// A field is omitted when it is NaN/inf or outside [lo, hi] (this also drops DS18B20's -127 and 85).
+static void addNum(const char *key, float value, uint8_t decimals, float lo, float hi) {
+  if (isnan(value) || isinf(value) || value < lo || value > hi) return;
+  if (lineLen >= sizeof(line) - 40) return;
   lineLen += snprintf(line + lineLen, sizeof(line) - lineLen, ",\"%s\":%.*f", key, decimals, value);
 }
 
 static void sendLine(const float *v, const float *i, float p, float pf, float freq, float energy,
                      float rpm, float vib, float temp, float amb) {
   lineLen = snprintf(line, sizeof(line), "{\"device_id\":\"%s\",\"ts\":%.1f", DEVICE_ID, millis() / 1000.0);
-  addNum("va", v[0], 1); addNum("vb", v[1], 1); addNum("vc", v[2], 1);
-  addNum("ia", i[0], 3); addNum("ib", i[1], 3); addNum("ic", i[2], 3);
-  addNum("p_w", p, 1); addNum("pf", pf, 3); addNum("freq", freq, 2);
-  addNum("energy_kwh", energy, 4); addNum("rpm", rpm, 0);
-  addNum("vib_rms", vib, 4); addNum("temp_c", temp, 1); addNum("temp_amb_c", amb, 1);
+  addNum("va", v[0], 1, 0, 500); addNum("vb", v[1], 1, 0, 500); addNum("vc", v[2], 1, 0, 500);
+  addNum("ia", i[0], 3, 0, 200); addNum("ib", i[1], 3, 0, 200); addNum("ic", i[2], 3, 0, 200);
+  addNum("p_w", p, 1, 0, 100000); addNum("pf", pf, 3, 0, 1); addNum("freq", freq, 2, 40, 70);
+  addNum("energy_kwh", energy, 4, 0, 1e6); addNum("rpm", rpm, 0, 0, 20000);
+  addNum("vib_rms", vib, 4, 0, 50); addNum("temp_c", temp, 1, -40, 150); addNum("temp_amb_c", amb, 1, -40, 150);
   lineLen += snprintf(line + lineLen, sizeof(line) - lineLen, ",\"seq\":%lu,\"fw\":\"%s\"}", (unsigned long)seqNo++, FW_ID);
+  if (strstr(line, "nan") || strstr(line, "inf")) {  // belt and braces: never send it
+    Serial.println("# dropped a line containing nan/inf");
+    return;
+  }
 #if OUT_SERIAL
   Serial.write((const uint8_t *)line, lineLen);
   Serial.write('\n');
@@ -72,8 +83,12 @@ static void report() {
   float p = (v[0] * i[0] + v[1] * i[1] + v[2] * i[2]) * pf;
   mockEnergyKwh += p / 3.6e6;
   float temp = 25.0f + 11.0f * (1.0f - expf(-t / 600.0f)) + noise(0.1f);
-  sendLine(v, i, p, pf, 50.0f + noise(0.02f), (float)mockEnergyKwh, 1452.0f + noise(3.0f),
-           0.062f + fabsf(noise(0.004f)), temp, 25.0f + noise(0.1f));
+  float vib = 0.062f + fabsf(noise(0.004f));
+  float amb = 25.0f + noise(0.1f);
+#if MOCK_INJECT_BAD  // every 5th line: a failed vibration read (NaN) and a DS18B20 -127 must be omitted
+  if (seqNo % 5 == 4) { vib = NAN; amb = -127.0f; temp = INFINITY; }
+#endif
+  sendLine(v, i, p, pf, 50.0f + noise(0.02f), (float)mockEnergyKwh, 1452.0f + noise(3.0f), vib, temp, amb);
 }
 
 static void beginSensors() { logf("MOCK_SENSORS: values are synthetic"); }
@@ -93,6 +108,26 @@ static bool mpuOk = false;
 #if USE_DS18B20
 static OneWire *oneWire = nullptr;
 static DallasTemperature *ds = nullptr;
+static DeviceAddress frameAddr, ambAddr;
+static bool haveFrameAddr = false, haveAmbAddr = false;
+
+static bool parseAddr(const char *hex, DeviceAddress out) {  // 16 hex chars, e.g. "28FF641E8F160456"
+  if (strlen(hex) != 16) return false;
+  for (int k = 0; k < 8; k++) {
+    char b[3] = {hex[2 * k], hex[2 * k + 1], 0};
+    char *end;
+    out[k] = (uint8_t)strtoul(b, &end, 16);
+    if (*end) return false;
+  }
+  return true;
+}
+static void readTemps(float &frame, float &ambient) {
+  frame = haveFrameAddr ? ds->getTempC(frameAddr) : ds->getTempCByIndex(0);  // fallback: first = frame
+  ambient = NAN;
+#if USE_DS18B20 >= 2
+  ambient = haveAmbAddr ? ds->getTempC(ambAddr) : ds->getTempCByIndex(1);
+#endif
+}
 #endif
 
 #if USE_RPM
@@ -174,7 +209,21 @@ static void beginSensors() {
   ds->begin();
   ds->setWaitForConversion(false);  // never block sampling; read last second's result next time
   ds->requestTemperatures();
-  logf(ds->getDeviceCount() >= USE_DS18B20 ? "DS18B20 ok" : "DS18B20: fewer sensors than USE_DS18B20");
+  int found = ds->getDeviceCount();
+  for (int k = 0; k < found; k++) {
+    DeviceAddress a;
+    if (!ds->getAddress(a, k)) continue;
+    char msg[48];
+    snprintf(msg, sizeof(msg), "DS18B20 #%d address %02X%02X%02X%02X%02X%02X%02X%02X", k, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+    logf(msg);
+  }
+  haveFrameAddr = parseAddr(DS_FRAME_ADDR, frameAddr) && ds->isConnected(frameAddr);
+  haveAmbAddr = parseAddr(DS_AMBIENT_ADDR, ambAddr) && ds->isConnected(ambAddr);
+  logf(haveFrameAddr ? "DS18B20 frame: by address" : "DS18B20 frame: first sensor (no/unknown DS_FRAME_ADDR)");
+#if USE_DS18B20 >= 2
+  logf(haveAmbAddr ? "DS18B20 ambient: by address" : "DS18B20 ambient: second sensor (no/unknown DS_AMBIENT_ADDR)");
+#endif
+  if (found < USE_DS18B20) logf("DS18B20: fewer sensors found than USE_DS18B20");
 #endif
 #if USE_RPM
   pinMode(RPM_PIN, INPUT_PULLUP);
@@ -234,10 +283,9 @@ static void report() {
 #endif
 
 #if USE_DS18B20
-  temp = validTemp(ds->getTempCByIndex(DS_FRAME_INDEX));
-#if USE_DS18B20 >= 2
-  amb = validTemp(ds->getTempCByIndex(DS_AMBIENT_INDEX));
-#endif
+  readTemps(temp, amb);
+  temp = validTemp(temp);
+  amb = validTemp(amb);
   ds->requestTemperatures();
 #endif
 

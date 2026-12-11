@@ -30,11 +30,17 @@
 // ---- calibration TODO(VERIFY) ----
 #define SCT_AMPS_PER_VOLT 30.0f   // SCT-013-030: 30 A -> 1 V. Trim against a reference clamp meter.
 #define ADC_VREF          3.3f
-#define DS_FRAME_INDEX    0       // which DS18B20 (bus order) sits on the motor frame
-#define DS_AMBIENT_INDEX  1       // which one measures the air
+// DS18B20 ROM addresses are printed at boot as "# DS18B20 #n address 28FF...". Paste them here
+// (16 hex chars) to say which sensor is on the motor frame and which measures the air.
+// Empty or not found on the bus: falls back to bus order (first = frame, second = ambient).
+#define DS_FRAME_ADDR     ""
+#define DS_AMBIENT_ADDR   ""
 #define RPM_DEBOUNCE_US   500     // ignore pulses closer than this
 
 // ---- outputs ----
+#ifndef MOCK_INJECT_BAD
+#define MOCK_INJECT_BAD 0         // 1 = mock sends NaN/-127/inf every 5th line to test omission
+#endif
 #define OUT_SERIAL 1
 #define OUT_MQTT   0              // P4
 

@@ -22,10 +22,10 @@ Test benches are the SUTech lab motor, or a supervised current-only recording at
 
 | Sensor | ESP32 pin | Notes |
 |---|---|---|
-| PZEM-004T v3 (1 phase, default) | RX2 = GPIO16 ← PZEM TX, TX2 = GPIO17 → PZEM RX | PZEM logic side needs **5 V** from the ESP32 5 V (VIN) pin. Its mains terminals are for the lab engineer only. 3 phases: `USE_PZEM 3`, addresses 0x01/0x02/0x03 |
+| PZEM-004T v3 (1 phase, default) | RX2 = GPIO16 ← PZEM TX, TX2 = GPIO17 → PZEM RX | PZEM TTL side: power its **5 V** pin from the ESP32 **VIN** pin (5 V when powered over USB), GND common. The ESP32 pins are **not 5 V tolerant**: measure the PZEM TX line with a meter, and if it idles near 5 V put a divider (e.g. 1 kΩ + 2 kΩ) or level shifter between PZEM TX and GPIO16. The PZEM RX input accepts the ESP32's 3.3 V. `TODO(VERIFY)` against your module's datasheet/clone. Its mains terminals are for the lab engineer only. 3 phases: `USE_PZEM 3`, addresses 0x01/0x02/0x03 |
 | SCT-013-030 (1 V out) | GPIO34 (ADC1) | Bias network: 3.3 V → 10 kΩ → node → 10 kΩ → GND, 10 µF from node to GND, clamp signal into the node through a 10 µF cap, node → GPIO34. Used for `ia` only when `USE_PZEM 0` |
 | MPU6050 | SDA GPIO21, SCL GPIO22, 3.3 V, GND | Fix it rigidly on the motor frame (screw or epoxy), not tape |
-| 2 × DS18B20 | data GPIO4 | 4.7 kΩ pull-up between data and 3.3 V. Bus order decides which is "frame" and which is "ambient": check `DS_FRAME_INDEX` / `DS_AMBIENT_INDEX` once by warming one sensor in your hand |
+| 2 × DS18B20 | data GPIO4 | 4.7 kΩ pull-up between data and 3.3 V. Boot prints each sensor's address as a `# DS18B20 #n address ...` line. Warm one in your hand, see which temperature rises, and put the addresses in `DS_FRAME_ADDR` / `DS_AMBIENT_ADDR` in `config.h`. Without them, first found = frame, second = ambient |
 | TCRT5000 (RPM) | digital out → GPIO27 | One reflective tape on the shaft. `RPM_PULSES_PER_REV` = tapes per revolution. A3144 hall sensor also works: 5 V supply, pull-up to **3.3 V** |
 
 Use ADC1 pins only (32–39): ADC2 stops working when Wi-Fi is on (P4).
