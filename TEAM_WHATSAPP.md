@@ -46,7 +46,7 @@ That includes the PZEM voltage wires. We (students) only touch the low-voltage s
 One line per second, over USB (and Wi-Fi later). Exactly these names:
 
 ```
-{"device_id":"lab-motor-1","ts":1765450000.0,"va":231.2,"vb":229.8,"vc":230.5,"ia":2.41,"ib":2.38,"ic":2.45,"p_w":1180.5,"pf":0.81,"freq":50.01,"energy_kwh":0.1234,"rpm":1452,"vib_rms":0.062,"temp_c":36.4}
+{"device_id":"lab-motor-1","ts":1765450000.0,"va":231.2,"vb":229.8,"vc":230.5,"ia":2.41,"ib":2.38,"ic":2.45,"p_w":1351.8,"pf":0.81,"freq":50.01,"energy_kwh":0.1234,"rpm":1452,"vib_rms":0.062,"temp_c":36.4}
 ```
 Units: V, A, W, PF 0–1, Hz, kWh, rpm, vibration in g, °C.
 Single-phase demo: just leave out vb, vc, ib, ic.

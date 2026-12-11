@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+node_modules/
+
+# runtime data: everything except the small committed samples
+data/*
+!data/samples/
+
+# firmware secrets and build output
+firmware/**/config.h
+firmware/**/.pio/
+
+# logs
+*.log

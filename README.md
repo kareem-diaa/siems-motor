@@ -1,0 +1,80 @@
+# SIEMS monitor
+
+Dashboard and data logger for the SIEMS clamp-on motor kit. It runs on one laptop, with no internet and no cloud.
+Rules and architecture: [CLAUDE.md](CLAUDE.md). Build phases: [docs/BUILD_PLAN.md](docs/BUILD_PLAN.md). Message format: [docs/SCHEMA.md](docs/SCHEMA.md).
+
+**Status: P0.** The simulator streams, stores and exports data. No hardware is needed.
+
+## Set up (once, needs internet)
+
+Python 3.11 or newer. In PowerShell, from this folder:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+
+If PowerShell blocks `Activate.ps1`, run `Set-ExecutionPolicy -Scope Process Bypass` in that window first.
+
+## Run (works offline)
+
+```powershell
+uvicorn backend.app.main:app --port 8000
+```
+
+Open <http://localhost:8000>. The red **SIMULATED DATA** banner must be visible: simulator numbers are never real measurements.
+
+## Try a fault
+
+In a second PowerShell window, while the server runs:
+
+```powershell
+# speed up simulated time: 1, 10 or 60
+Invoke-RestMethod http://localhost:8000/api/sim/speed -Method Post -ContentType application/json -Body '{"speed":10}'
+
+# inject a fault: severity 0-1, ramp in simulated seconds
+Invoke-RestMethod http://localhost:8000/api/sim/fault -Method Post -ContentType application/json -Body '{"type":"bearing_friction","severity":0.7,"ramp_s":20}'
+
+# clear all faults
+Invoke-RestMethod http://localhost:8000/api/sim/fault -Method Delete
+```
+
+Fault types: `bearing_friction`, `blocked_ventilation`, `phase_imbalance`, `idle_running`, `sensor_dropout`.
+
+## Record a session and export CSV
+
+```powershell
+$s = Invoke-RestMethod http://localhost:8000/api/sessions/start -Method Post -ContentType application/json -Body '{"name":"healthy run","condition":"healthy"}'
+# wait a while, then:
+Invoke-RestMethod http://localhost:8000/api/sessions/stop -Method Post
+Invoke-WebRequest "http://localhost:8000/api/sessions/$($s.id)/export.csv" -OutFile healthy.csv
+```
+
+## Test
+
+```powershell
+pytest -q
+python -m scripts.smoke_p0
+```
+
+## Settings
+
+Copy `.env.example` to `.env`, or set variables in the shell, e.g. `$env:SIEMS_SIM_SPEED="10"`.
+
+## macOS / Linux
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+SIEMS_SOURCE=simulator uvicorn backend.app.main:app --port 8000
+```
+
+## Rebuild the CSS (only after changing Tailwind classes; needs Node and internet)
+
+```powershell
+cd frontend
+npx --yes tailwindcss@3.4.19 -c tailwind.config.js -i src.css -o css/app.css --minify
+```
+
+`css/app.css` and `vendor/echarts.min.js` (Apache ECharts 5.6.0, Apache-2.0) are committed, so running the app never needs Node or a CDN.

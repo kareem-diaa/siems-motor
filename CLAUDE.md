@@ -131,7 +131,7 @@ One JSON object per line, UTF-8, `\n`-terminated, ≤ 512 bytes, sent once per s
 Same payload over USB serial and over MQTT.
 
 ```json
-{"device_id":"lab-motor-1","ts":1765450000.0,"va":231.2,"vb":229.8,"vc":230.5,"ia":2.41,"ib":2.38,"ic":2.45,"p_w":1180.5,"pf":0.81,"freq":50.01,"energy_kwh":0.1234,"rpm":1452,"vib_rms":0.062,"temp_c":36.4}
+{"device_id":"lab-motor-1","ts":1765450000.0,"va":231.2,"vb":229.8,"vc":230.5,"ia":2.41,"ib":2.38,"ic":2.45,"p_w":1351.8,"pf":0.81,"freq":50.01,"energy_kwh":0.1234,"rpm":1452,"vib_rms":0.062,"temp_c":36.4}
 ```
 
 | Field | Type | Unit | Required | Meaning |
