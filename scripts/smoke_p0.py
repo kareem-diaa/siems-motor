@@ -37,7 +37,12 @@ def check(name: str, ok: bool, detail: str) -> None:
 
 def collect(ws, seconds: int) -> list[dict]:
     """The readings of the next `seconds` simulated seconds."""
-    return [ws.receive_json()["reading"] for _ in range(seconds)]
+    out: list[dict] = []
+    while len(out) < seconds:
+        message = ws.receive_json()
+        if message.get("type") == "reading":  # health/alert messages are interleaved
+            out.append(message["reading"])
+    return out
 
 
 def loaded(readings: list[dict]) -> list[dict]:

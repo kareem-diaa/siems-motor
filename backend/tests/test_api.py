@@ -82,6 +82,6 @@ def test_no_page_that_needs_a_cdn(client):
 
 def test_unbuilt_source_fails_loudly():
     with pytest.raises(RuntimeError, match="not built yet"):
-        create_app(Settings(_env_file=None, source="serial"))
+        create_app(Settings(_env_file=None, source="mqtt"))  # P4
     with pytest.raises(ValidationError):
         Settings(_env_file=None, source="nonsense")

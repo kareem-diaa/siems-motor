@@ -38,19 +38,42 @@ export function mount(root, { api, store }) {
   // ---- source ----
   const source = tablePanel({ title: "Data source", claim: NO_CLAIM });
   const sourceBody = el("div");
-  source.body.append(sourceBody);
+  // The port picker is built once so the 2 s refresh never closes an open drop-down.
+  const portSelect = el("select", { "aria-label": "Serial port" });
+  const portNote = el("span", { class: "muted", text: "" });
+  async function refreshPorts() {
+    try {
+      const { ports } = await api.get("/api/serial/ports");
+      const keep = portSelect.value || store.health?.config?.serial_port;
+      portSelect.replaceChildren(...ports.map((p) => el("option", { value: p.device, text: `${p.device} — ${p.description || "serial port"}` })));
+      if (!ports.length) portSelect.append(el("option", { value: "", text: "No serial port found" }));
+      else if (ports.some((p) => p.device === keep)) portSelect.value = keep;
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }
+  const useSerial = el("button", { class: "btn primary", type: "button", text: "Use USB serial", onclick: () => portSelect.value && attempt(() => api.post("/api/source", { source: "serial", port: portSelect.value }), `USB serial on ${portSelect.value}`) });
+  const portRow = el("div", { class: "toolbar" }, portSelect, el("button", { class: "btn", type: "button", text: "Refresh ports", onclick: refreshPorts }), useSerial, portNote);
+  source.body.append(sourceBody, portRow);
+  refreshPorts();
 
   function drawSource() {
     const h = store.health;
     const config = h?.config ?? {};
-    const radio = (value, label, enabled, extra) =>
-      el("label", { class: "toolbar" }, el("input", { type: "radio", name: "source", disabled: !enabled, checked: h?.source === value }), label, extra ?? "");
-    redrawOnChange(sourceBody, JSON.stringify([h?.source, config]), () => [
-      radio("simulator", "Simulator", true),
+    const radio = (value, label, enabled, extra, onchange) => {
+      const input = el("input", { type: "radio", name: "source", disabled: !enabled, checked: h?.source === value });
+      if (onchange) input.addEventListener("change", onchange);
+      return el("label", { class: "toolbar" }, input, label, extra ?? "");
+    };
+    const serial = h?.serial;
+    const link = serial ? (serial.connected ? `connected on ${serial.port}` : `waiting for ${serial.port}${serial.last_error ? ` (${serial.last_error})` : ""}`) : "";
+    portNote.textContent = link;
+    redrawOnChange(sourceBody, JSON.stringify([h?.source, config, serial]), () => [
+      radio("simulator", "Simulator", true, "", () => attempt(() => api.post("/api/source", { source: "simulator" }), "Simulator")),
       radio("replay", "CSV replay (P5)", false),
-      radio("serial", "USB serial (P3)", false, `port ${config.serial_port ?? "—"}, ${config.serial_baud ?? "—"} baud`),
+      radio("serial", "USB serial", true, `baud ${config.serial_baud ?? "—"}`, () => portSelect.value && attempt(() => api.post("/api/source", { source: "serial", port: portSelect.value }), `USB serial on ${portSelect.value}`)),
       radio("mqtt", "MQTT (P4)", false, `host ${config.mqtt_host ?? "—"}:${config.mqtt_port ?? "—"}`),
-      el("p", { class: "muted", text: "To change the source, set SIEMS_SOURCE and restart the server. Serial and MQTT arrive in P3 and P4." }),
+      el("p", { class: "muted", text: "Switching starts a fresh live run and is refused while a session is recording. MQTT arrives in P4." }),
     ]);
   }
 

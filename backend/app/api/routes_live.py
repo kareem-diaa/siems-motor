@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException
 
 from backend.app.api.deps import RuntimeDep
 from backend.app.schema import SCHEMA_VERSION, Alert
+from backend.app.sources.serial_source import SerialSource
 from backend.app.sources.simulator import SimulatorSource
 
 router = APIRouter(prefix="/api")
@@ -34,6 +35,16 @@ async def health(runtime: RuntimeDep) -> dict:
             "mqtt_host": settings.mqtt_host,
             "mqtt_port": settings.mqtt_port,
         },
+        "serial": (
+            {
+                "port": source.port,
+                "connected": source.connected,
+                "last_error": source.last_error,
+                "fw": source.fw,
+            }
+            if isinstance(source, SerialSource)
+            else None
+        ),
         "simulator": (
             {
                 "speed": source.speed,

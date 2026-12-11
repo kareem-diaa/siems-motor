@@ -18,6 +18,7 @@ from backend.app.claims import Claim, SourceKind, data_claim
 from backend.app.config import Settings
 from backend.app.schema import Alert, Reading, Session, SessionStart
 from backend.app.sources.base import Source
+from backend.app.sources.serial_source import SerialSource
 from backend.app.sources.simulator import LAB_MOTOR, SimulatorSource
 from backend.app.storage.db import Database, StoredReading
 
@@ -40,9 +41,11 @@ def make_source(settings: Settings) -> Source:
         return SimulatorSource(
             seed=settings.sim_seed, speed=settings.sim_speed, mode=settings.sim_mode
         )
+    if settings.source == "serial":
+        return SerialSource(settings.serial_port, settings.serial_baud)
     raise RuntimeError(
-        f"SIEMS_SOURCE={settings.source} is not built yet (P1 has only the simulator). "
-        "Set SIEMS_SOURCE=simulator."
+        f"SIEMS_SOURCE={settings.source} is not built yet (only simulator and serial are). "
+        "Set SIEMS_SOURCE=simulator or serial."
     )
 
 
@@ -132,6 +135,36 @@ class Runtime:
             await self.flush()
             await asyncio.to_thread(self.db.end_session, session_id, time.time())
             return await asyncio.to_thread(self.db.get_session, session_id)
+
+    async def switch_source(self, kind: str, port: str | None = None) -> Source:
+        """Change between the simulator and USB serial while running. Starts a fresh live run.
+
+        Raises SessionConflict while a session is recording (its label would be wrong).
+        """
+        if kind not in ("simulator", "serial"):
+            raise ValueError(f"cannot switch to {kind!r}")
+        async with self._session_lock:
+            if self.session:
+                raise SessionConflict("stop the running session before changing the source")
+            await self.source.stop()
+            self._tasks[0].cancel()
+            with suppress(asyncio.CancelledError):
+                await self._tasks[0]
+            await self.flush()
+            if port:
+                self.settings.serial_port = port
+            self.settings.source = kind  # type: ignore[assignment]
+            self.source = make_source(self.settings)
+            # a fresh live run: nothing from the previous source may leak into the new one
+            self.source_error, self.latest, self.first_ts = None, None, None
+            self._last_reading, self.health_latest = None, None
+            self.accepted, self.run_started_rx = 0, time.time()
+            self.alerts, self._alert_buffer = {}, {}
+            self.rules = RuleEngine()
+            self.apply_model(self.model)
+            await self.source.start()
+            self._tasks[0] = asyncio.create_task(self._ingest())
+            return self.source
 
     def apply_model(self, model: hl.HealthModel | None) -> None:
         """Use a trained model: its calibration replaces the nameplate for the motor state and
