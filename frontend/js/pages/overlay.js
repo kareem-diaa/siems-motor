@@ -127,13 +127,29 @@ export function mount(root, { api, store }) {
 
   function draw(data) {
     const x = data.live.x;
-    const lo = data.band.lo;
-    const band = data.band.hi.map((hi, i) => (hi === null || lo[i] === null ? null : hi - lo[i]));
     const accent = cssVar("--accent");
     const option = baseOption({ unit: data.unit, xName: "time since the start of the cycle (mm:ss)" });
+    // The normal band is one polygon between the lower and upper edge (stacked areas misdraw on a value axis).
+    const inside = x.map((t, i) => i).filter((i) => data.band.lo[i] !== null && data.band.hi[i] !== null);
+    const bandSeries = {
+      name: "Normal band",
+      type: "custom",
+      silent: true,
+      data: [[0]],
+      itemStyle: { color: accent, opacity: 0.25 },
+      renderItem: (params, api) => ({
+        type: "polygon",
+        shape: {
+          points: [
+            ...inside.map((i) => api.coord([x[i], data.band.hi[i]])),
+            ...[...inside].reverse().map((i) => api.coord([x[i], data.band.lo[i]])),
+          ],
+        },
+        style: { fill: accent, opacity: 0.25 },
+      }),
+    };
     option.series = [
-      { name: "lower edge", type: "line", stack: "band", showSymbol: false, silent: true, lineStyle: { opacity: 0 }, data: x.map((t, i) => [t, lo[i]]) },
-      { name: "Normal band", type: "line", stack: "band", showSymbol: false, silent: true, lineStyle: { opacity: 0 }, areaStyle: { color: accent, opacity: 0.25 }, data: x.map((t, i) => [t, band[i]]) },
+      bandSeries,
       { name: "Normal (median)", type: "line", showSymbol: false, lineStyle: { type: "dashed", color: accent }, color: accent, data: x.map((t, i) => [t, data.band.median[i]]) },
       {
         name: "Live", type: "line", showSymbol: false, lineStyle: { width: 3 }, color: cssVar("--warn"),
