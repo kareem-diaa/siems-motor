@@ -41,6 +41,19 @@ async def clear_faults(simulator: SimulatorDep) -> list[Fault]:
     return simulator.model.faults
 
 
+class Mode(BaseModel):
+    """`duty_cycle`: start, loaded, light, stop, repeat. `continuous`: steady loaded run."""
+
+    mode: Literal["duty_cycle", "continuous"]
+
+
+@router.post("/mode")
+async def set_mode(body: Mode, simulator: SimulatorDep) -> Mode:
+    """Switch the simulator between the duty cycle and a continuous loaded run."""
+    simulator.model.set_mode(body.mode)
+    return body
+
+
 @router.post("/speed")
 async def set_speed(body: Speed, simulator: SimulatorDep) -> Speed:
     """Run simulated time at ×1, ×10 or ×60."""
