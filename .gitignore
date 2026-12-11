@@ -18,3 +18,5 @@ firmware/**/.pio/
 
 # context images for Claude, not part of the repo
 images/
+
+TEAM_WHATSAPP.md

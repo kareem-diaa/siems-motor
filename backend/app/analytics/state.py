@@ -1,8 +1,11 @@
 """Motor state tag: STOPPED / STARTING / LOADED / LIGHT, derived from the phase currents.
 
-Not part of schema v1 (devices never send it). P2 computes health only on LOADED windows.
-TODO(VERIFY): the thresholds are fractions of the nameplate current; recheck them with the
-real lab motor (a motor that normally runs at half load would be tagged LIGHT).
+Not part of schema v1 (devices never send it). P2 computes health on steady running windows
+(LOADED or LIGHT; STOPPED and STARTING are excluded).
+The thresholds are fractions of a reference current. Before any baseline exists the reference is
+the nameplate current (TODO(VERIFY): the lab motor's real rating). Once a healthy baseline is
+trained, the reference is that baseline's median running current (analytics/calibration.py), so a
+motor that normally runs at light load is still tagged LOADED when it runs as it normally does.
 """
 
 from dataclasses import dataclass
@@ -12,7 +15,7 @@ from backend.app.schema import MotorState, Reading
 
 @dataclass(frozen=True)
 class StateThresholds:
-    """Fractions of the rated current."""
+    """Fractions of `rated_i`, the reference current (nameplate, or calibrated from a baseline)."""
 
     rated_i: float
     on_frac: float = 0.10  # below this the motor counts as stopped
@@ -34,7 +37,11 @@ class StateTracker:
         amps = [a for a in (reading.ia, reading.ib, reading.ic) if a is not None]
         if not amps:
             return None
-        th, current = self.th, sum(amps) / len(amps)
+        return self.update_current(reading.ts, sum(amps) / len(amps))
+
+    def update_current(self, ts: float, current: float) -> MotorState:
+        """The state for a mean phase current (A) at time `ts`."""
+        th = self.th
         if current < th.on_frac * th.rated_i:
             self._was_on, self._on_since = False, None
             return MotorState.STOPPED
@@ -42,9 +49,9 @@ class StateTracker:
         # A switch-on is seen as off → on. The very first reading counts only if it is inrush,
         # otherwise the motor was simply already running when we started listening.
         if self._was_on is False or (self._was_on is None and inrush):
-            self._on_since = reading.ts
+            self._on_since = ts
         self._was_on = True
-        recent = self._on_since is not None and reading.ts - self._on_since < th.start_window_s
+        recent = self._on_since is not None and ts - self._on_since < th.start_window_s
         if inrush or recent:
             return MotorState.STARTING
         return MotorState.LOADED if current >= th.loaded_frac * th.rated_i else MotorState.LIGHT
