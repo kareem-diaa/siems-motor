@@ -36,19 +36,20 @@ Every number shown in the UI, written to an export or printed in a report carrie
 
 | Label | Meaning | Example |
 |---|---|---|
-| **Measured** | Read from a real sensor in a real test, stored with session metadata | lab bearing test, 15 min healthy vs 15 min faulty |
+| **Measured** | Read from a real sensor (serial/mqtt, non-mock firmware), stored with session metadata | lab bearing test, 15 min healthy vs 15 min faulty |
 | **Simulated** | Produced by the simulator, a mock-firmware build, or a synthetic CSV | anything while the simulator is the source |
 | **Projected** | Calculated from Measured or locked inputs with a stated formula | "if this motor ran 6,000 h/yr like this → X kWh" |
 | **Targeted** | A goal, not a result | "10 % savings", "payback < 1 year" |
 
 Rules:
 
-1. A session is **Measured** only if: source is `serial` or `mqtt`, **and** the firmware is not a mock build (`fw` does not contain `mock`), **and** the operator marked it as a real test in the session form.
+1. Data is **Measured** when its source is `serial` or `mqtt` **and** the firmware is not a mock build (`fw` does not contain `mock`). Always, with nothing else needed. The operator's "real test" checkbox in the session form does not change the label: it only marks a session as eligible for the Fault Test Report and for pitch numbers.
 2. Simulator data and synthetic replays are always **Simulated**. A replay of a recorded real lab run keeps the **Measured** label of the original session, but the UI must say clearly that it is a replay, not live (see §7).
 3. Anything scaled from the lab motor to the 55 kW compressor is **Projected**. Week 3 financial figures are **Projected**. The 5 / 10 / 20 % savings scenarios are **Targeted**.
 4. In the frontend, every KPI card / chart / table is created through one helper that **requires** a `claim` argument and renders a visible badge. Missing label = thrown error. Each element gets `data-claim="Measured|Simulated|Projected|Targeted"`.
 5. Never write "proven", "validated" or "accurate to X %" unless a Measured session backs it. Vibration is RMS acceleration in **g**, **not** ISO 10816 velocity (mm/s): never show ISO severity zones.
 6. When a value is missing (single-phase demo, sensor dropout), show "—", never 0 and never an invented value.
+7. When there is no data at all, claim badges show "—" (never a label). A nameplate typed in by hand is shown as "Unverified input", without a claim badge.
 
 ---
 
@@ -100,6 +101,8 @@ Sanity check (unit test): `23,100 kWh → EGP 58,905 → USD 1,111 → 9,494 kgC
 - **One active source at a time**, chosen in Settings or with `SIEMS_SOURCE`. Every source yields validated `Reading` objects onto an in-process async bus.
 - **Pipeline per reading (1 Hz):** validate → store → update rolling window → (every 5 s) features → health score + contributors → rule checks (idle, imbalance, thresholds) → alerts → push to WebSocket.
 - **Windows:** 30 s rolling window, recomputed every 5 s. Configurable.
+- **Motor state tag** (derived by the backend, not part of schema v1): every reading is tagged `STOPPED`, `STARTING`, `LOADED` or `LIGHT` from the mean phase current vs the nameplate current (on above 10 %, LOADED from 80 %, STARTING = inrush above 130 % or the first 5 s after a start). P2 computes health only on LOADED windows. `TODO(VERIFY)`: thresholds until the real motor is known.
+- **Time ranges** in Trends/Overlay are relative to the latest `ts` in the selected session or live run, never the wall clock.
 - **Storage:** SQLite (`data/siems.db`), one file. CSV export per session.
 - **Frontend:** single page, hash routes, vanilla JS modules + Tailwind (pre-built CSS) + ECharts. All vendor files are committed under `frontend/vendor/`.
 
@@ -107,7 +110,7 @@ Sanity check (unit test): `23,100 kWh → EGP 58,905 → USD 1,111 → 9,494 kgC
 
 | Source | Module | Notes |
 |---|---|---|
-| Simulator | `sources/simulator.py` | Physics-lite 3-phase induction motor. Fault injection with severity 0–1 and ramp time. Seeded and deterministic. Speed ×1 / ×10 / ×60. |
+| Simulator | `sources/simulator.py` | Physics-lite 3-phase induction motor. Fault injection with severity 0–1 and ramp time. Seeded and deterministic. Speed ×1 / ×10 / ×60. Mode `duty_cycle` (start, loaded, light, stop) or `continuous` (steady loaded run, matches the 15-min lab test). |
 | CSV replay | `sources/replay.py` | Replays any exported session CSV at ×1 / ×10 / ×60. Keeps the original session's claim label and metadata. |
 | USB serial | `sources/serial_source.py` | pyserial, 115200 baud. Lines starting with `#` are logs and are ignored. Reconnects automatically. Tests use `serial_for_url("loop://")`. |
 | MQTT | `sources/mqtt_source.py` | paho-mqtt to the local Mosquitto. Topic `siems/<device_id>/telemetry`; status/LWT on `siems/<device_id>/status`. |

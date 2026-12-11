@@ -31,6 +31,10 @@ CLAUDE.md §5 is the source of truth; the code is `backend/app/schema.py`.
 - **Unknown key:** stored in `extras`, with a warning in the log.
 - **Rejected and counted in `/api/health`:** invalid JSON, a missing required field, a number sent as text, NaN or infinity, a negative value (temperatures may be negative), `pf` above 1, or a line over 512 bytes.
 
+## Motor state
+
+`STOPPED / STARTING / LOADED / LIGHT` is derived by the backend from the currents and stored with each reading. Devices never send it. It is not in the CSV export, so a replay recomputes it.
+
 ## CSV export
 
 The columns are the fields above in the same order, then `source`, `claim`, `session_id`, `rx_ts`. Missing values are empty cells.

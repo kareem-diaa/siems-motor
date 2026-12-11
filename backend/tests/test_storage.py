@@ -73,3 +73,30 @@ def test_interrupted_session_is_closed_on_restart(tmp_path):
     again = Database(tmp_path / "a.db")
     assert again.get_session("s1").ended == T + 1
     again.close()
+
+
+def test_state_is_stored_and_an_older_database_is_upgraded(tmp_path):
+    path = tmp_path / "old.db"
+    first = Database(path)
+    first.add_session(session())
+    tagged = stored(ia=2.0)
+    tagged.reading.state = "LOADED"
+    first.add_readings([tagged])
+    assert first.readings(session_id="s1")[0][1] == "LOADED"
+    first._conn.execute("ALTER TABLE readings DROP COLUMN state")  # what a P0 file looks like
+    first._conn.commit()
+    first.close()
+    again = Database(path)
+    assert again.readings(session_id="s1")[0][1] is None
+    again.close()
+
+
+def test_range_counts_back_from_the_latest_ts_not_the_wall_clock(db):
+    db.add_session(session())
+    rows = [stored(ia=float(i)) for i in range(5)]
+    for i, row in enumerate(rows):
+        row.reading.ts = T + i * 100
+    db.add_readings(rows)
+    assert [r[2 + 3] for r in db.readings(session_id="s1", range_s=150)] == [3.0, 4.0]
+    assert len(db.readings(session_id="s1")) == 5
+    assert db.readings(session_id="none", range_s=10) == []

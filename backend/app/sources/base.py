@@ -19,7 +19,7 @@ class Source(ABC):
     @property
     @abstractmethod
     def claim(self) -> Claim | None:
-        """Label of the data before any session marks it as a real test."""
+        """Label of the data this source produces (None until known)."""
 
     @abstractmethod
     async def start(self) -> None:

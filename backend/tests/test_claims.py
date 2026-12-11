@@ -8,26 +8,23 @@ REAL = [SourceKind.SERIAL, SourceKind.MQTT]
 
 
 def test_simulator_is_always_simulated():
-    assert data_claim(SourceKind.SIMULATOR, real_test=True) is Claim.SIMULATED
-    assert (
-        data_claim(SourceKind.SIMULATOR, real_test=True, original_claim=Claim.MEASURED)
-        is Claim.SIMULATED
-    )
+    assert data_claim(SourceKind.SIMULATOR) is Claim.SIMULATED
+    assert data_claim(SourceKind.SIMULATOR, original_claim=Claim.MEASURED) is Claim.SIMULATED
 
 
 @pytest.mark.parametrize("source", REAL)
-def test_measured_needs_real_source_real_firmware_and_operator_mark(source):
-    assert data_claim(source, fw="1.0", real_test=True) is Claim.MEASURED
-    assert data_claim(source, fw="1.0-mock", real_test=True) is Claim.SIMULATED
-    assert data_claim(source, fw="MOCK", real_test=True) is Claim.SIMULATED
+def test_real_source_with_real_firmware_is_always_measured(source):
+    assert data_claim(source, fw="1.0") is Claim.MEASURED
+    assert data_claim(source) is Claim.MEASURED
 
 
 @pytest.mark.parametrize("source", REAL)
-def test_unmarked_real_sensor_data_gets_no_claim(source):
-    assert data_claim(source, fw="1.0") is None
+def test_mock_firmware_is_simulated(source):
+    assert data_claim(source, fw="1.0-mock") is Claim.SIMULATED
+    assert data_claim(source, fw="MOCK") is Claim.SIMULATED
 
 
 def test_replay_keeps_the_original_claim():
     assert data_claim(SourceKind.REPLAY, original_claim=Claim.MEASURED) is Claim.MEASURED
     assert data_claim(SourceKind.REPLAY, original_claim=Claim.SIMULATED) is Claim.SIMULATED
-    assert data_claim(SourceKind.REPLAY, real_test=True) is Claim.SIMULATED
+    assert data_claim(SourceKind.REPLAY) is Claim.SIMULATED

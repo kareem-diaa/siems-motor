@@ -15,3 +15,6 @@ firmware/**/.pio/
 
 # logs
 *.log
+
+# context images for Claude, not part of the repo
+images/

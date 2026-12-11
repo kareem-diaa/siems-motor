@@ -22,6 +22,11 @@ class Settings(BaseSettings):
 
     sim_speed: int = 1
     sim_seed: int = 42
+    sim_mode: Literal["duty_cycle", "continuous"] = "duty_cycle"
+
+    # Nameplate current used for the motor-state tag. None = the simulator's placeholder.
+    # TODO(VERIFY): set it to the real lab motor's rated current.
+    motor_rated_a: float | None = None
 
     serial_port: str = "COM3"
     serial_baud: int = 115200

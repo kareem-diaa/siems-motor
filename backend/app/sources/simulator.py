@@ -57,6 +57,7 @@ LAB_MOTOR = MotorProfile(
 # (40 % of loaded power, 20 s), so a healthy cycle never looks like idle running.
 DUTY_CYCLE = (("start", 5, 0.90), ("loaded", 80, 0.90), ("light", 15, 0.50), ("stopped", 20, 0.0))
 CYCLE_S = sum(seconds for _, seconds, _ in DUTY_CYCLE)
+MODES = ("duty_cycle", "continuous")
 
 # Start-up, one entry per second: (current ÷ rated current, power factor, speed ÷ loaded speed)
 INRUSH = ((5.0, 0.45, 0.25), (4.0, 0.50, 0.60), (2.5, 0.60, 0.88), (1.4, 0.72, 0.97), (1.05, 0.77, 1.0))
@@ -102,6 +103,17 @@ class MotorModel:
     def clear_faults(self) -> None:
         """Remove every fault. The temperature then recovers at its natural pace."""
         self._faults.clear()
+
+    @property
+    def mode(self) -> str:
+        """`duty_cycle` (start, loaded, light, stop, repeat) or `continuous` (steady loaded run)."""
+        return "duty_cycle" if self.duty_cycle else "continuous"
+
+    def set_mode(self, mode: str) -> None:
+        """Switch mode. The clock and the temperature carry on."""
+        if mode not in MODES:
+            raise ValueError(f"mode must be one of {MODES}")
+        self.duty_cycle = mode == "duty_cycle"
 
     def _level(self, fault_type: FaultType) -> float:
         """Current strength of a fault, 0 when it is not injected."""
@@ -248,11 +260,11 @@ class SimulatorSource(Source):
 
     kind = SourceKind.SIMULATOR
 
-    def __init__(self, *, seed: int = 42, speed: int = 1) -> None:
+    def __init__(self, *, seed: int = 42, speed: int = 1, mode: str = "duty_cycle") -> None:
         self.speed = speed
         self._seed = seed
         self._running = False
-        self.model = MotorModel(seed=seed)
+        self.model = MotorModel(seed=seed, duty_cycle=mode == "duty_cycle")
 
     @property
     def claim(self) -> Claim:
@@ -264,7 +276,9 @@ class SimulatorSource(Source):
         return asdict(self.model.profile)
 
     async def start(self) -> None:
-        self.model = MotorModel(seed=self._seed, start_ts=float(int(time.time())))
+        self.model = MotorModel(
+            seed=self._seed, start_ts=float(int(time.time())), duty_cycle=self.model.duty_cycle
+        )
         self._running = True
 
     async def stop(self) -> None:

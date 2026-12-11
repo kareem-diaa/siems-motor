@@ -8,7 +8,7 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from backend.app.claims import Claim, SourceKind
-from backend.app.schema import SCHEMA_FIELDS, Reading, Session
+from backend.app.schema import MEASUREMENT_FIELDS, SCHEMA_FIELDS, Alert, Reading, Session
 
 TABLES = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -26,9 +26,10 @@ CREATE TABLE IF NOT EXISTS readings (
     temp_c REAL, temp_amb_c REAL, seq INTEGER, fw TEXT,
     source TEXT NOT NULL, claim TEXT,
     session_id TEXT REFERENCES sessions(id),
-    rx_ts REAL NOT NULL, ts_source TEXT NOT NULL, extras TEXT
+    rx_ts REAL NOT NULL, ts_source TEXT NOT NULL, state TEXT, extras TEXT
 );
 CREATE INDEX IF NOT EXISTS readings_by_session ON readings(session_id, id);
+CREATE INDEX IF NOT EXISTS readings_by_rx ON readings(rx_ts);
 CREATE TABLE IF NOT EXISTS alerts (
     id TEXT PRIMARY KEY, session_id TEXT REFERENCES sessions(id),
     type TEXT NOT NULL, severity TEXT NOT NULL,
@@ -43,7 +44,8 @@ CREATE TABLE IF NOT EXISTS models (
 """
 
 EXPORT_COLUMNS = (*SCHEMA_FIELDS, "source", "claim", "session_id", "rx_ts")
-READING_COLUMNS = (*EXPORT_COLUMNS, "ts_source", "extras")
+READING_COLUMNS = (*EXPORT_COLUMNS, "ts_source", "state", "extras")
+SERIES_COLUMNS = ("ts", "state", *MEASUREMENT_FIELDS)
 SESSION_QUERY = """
 SELECT s.*, (SELECT COUNT(*) FROM readings r WHERE r.session_id = s.id) AS readings
 FROM sessions s
@@ -68,6 +70,7 @@ class StoredReading(BaseModel):
             self.session_id,
             r.rx_ts,
             r.ts_source,
+            r.state,
             json.dumps(r.extras) if r.extras else None,
         )
 
@@ -83,6 +86,7 @@ class Database:
         self._conn.execute("PRAGMA journal_mode = WAL")
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.executescript(TABLES)
+        self._migrate()
         self._close_interrupted_sessions()
 
     def close(self) -> None:
@@ -92,10 +96,50 @@ class Database:
 
     def add_readings(self, rows: list[StoredReading]) -> None:
         """Store a batch in one transaction."""
+        self.write_batch(rows, [])
+
+    def write_batch(self, rows: list[StoredReading], alerts: list[Alert]) -> None:
+        """Store readings and new or changed alerts together, in one transaction."""
         marks = ", ".join("?" for _ in READING_COLUMNS)
         sql = f"INSERT INTO readings ({', '.join(READING_COLUMNS)}) VALUES ({marks})"
         with self._lock, self._conn:
             self._conn.executemany(sql, [row.row() for row in rows])
+            self._conn.executemany(
+                """INSERT OR REPLACE INTO alerts (id, session_id, type, severity, started, ended,
+                       explanation, claim, acknowledged)
+                   VALUES (:id, :session_id, :type, :severity, :started, :ended,
+                       :explanation, :claim, :acknowledged)""",
+                [alert.model_dump() for alert in alerts],
+            )
+
+    def readings(
+        self,
+        *,
+        session_id: str | None = None,
+        since_rx: float | None = None,
+        range_s: float | None = None,
+    ) -> list[tuple]:
+        """Rows in SERIES_COLUMNS order for one session, or for everything received since
+        `since_rx`. `range_s` keeps only the last seconds, counted back from the latest `ts`
+        in that selection (never from the wall clock)."""
+        where, args = ("session_id = ?", [session_id]) if session_id else ("rx_ts >= ?", [since_rx])
+        with self._lock:
+            if range_s is not None:
+                top = self._conn.execute(f"SELECT MAX(ts) FROM readings WHERE {where}", args)
+                latest = top.fetchone()[0]
+                if latest is None:
+                    return []
+                where, args = f"{where} AND ts >= ?", [*args, latest - range_s]
+            sql = f"SELECT {', '.join(SERIES_COLUMNS)} FROM readings WHERE {where} ORDER BY id"
+            return [tuple(row) for row in self._conn.execute(sql, args)]
+
+    def list_alerts(self, session_id: str) -> list[Alert]:
+        """Alerts raised during a session, oldest first."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM alerts WHERE session_id = ? ORDER BY started", (session_id,)
+            ).fetchall()
+        return [Alert(**{**dict(row), "acknowledged": bool(row["acknowledged"])}) for row in rows]
 
     def add_session(self, session: Session) -> None:
         """Store a new session."""
@@ -126,6 +170,13 @@ class Database:
         sql = f"SELECT {', '.join(EXPORT_COLUMNS)} FROM readings WHERE session_id = ? ORDER BY id"
         with self._lock:
             return [tuple(row) for row in self._conn.execute(sql, (session_id,))]
+
+    def _migrate(self) -> None:
+        """Bring a database made by an earlier phase up to date."""
+        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(readings)")}
+        if "state" not in columns:  # added in P1
+            with self._conn:
+                self._conn.execute("ALTER TABLE readings ADD COLUMN state TEXT")
 
     def _close_interrupted_sessions(self) -> None:
         """A session still open at start-up was cut off: end it at its last reading."""

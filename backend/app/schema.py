@@ -2,6 +2,7 @@
 
 import json
 import logging
+from enum import StrEnum
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -36,6 +37,15 @@ SCHEMA_FIELDS = ("device_id", "ts", *MEASUREMENT_FIELDS, "seq", "fw")
 NonNegative = Field(default=None, ge=0)
 
 
+class MotorState(StrEnum):
+    """Derived by the backend from the currents (analytics/state.py). Not part of schema v1."""
+
+    STOPPED = "STOPPED"
+    STARTING = "STARTING"
+    LOADED = "LOADED"
+    LIGHT = "LIGHT"
+
+
 class Reading(BaseModel):
     """One validated message: the schema v1 fields plus what the backend adds."""
 
@@ -63,6 +73,7 @@ class Reading(BaseModel):
     # Added by the backend, never read from the device
     rx_ts: float
     ts_source: Literal["device", "rx"]
+    state: MotorState | None = None
     extras: dict[str, Any] = Field(default_factory=dict)
 
     @classmethod
