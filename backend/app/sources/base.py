@@ -14,6 +14,7 @@ class Source(ABC):
     """
 
     kind: SourceKind
+    rejected: int = 0  # malformed messages so far, shown in /api/health
 
     @property
     @abstractmethod
