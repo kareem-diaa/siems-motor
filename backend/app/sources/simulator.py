@@ -14,7 +14,9 @@ from dataclasses import asdict, dataclass
 
 from backend.app.claims import Claim, SourceKind
 from backend.app.schema import Reading
+from backend.app.sources import faults as f
 from backend.app.sources.base import Source
+from backend.app.sources.faults import Fault, FaultType
 
 STEP_S = 1.0
 FW = "sim-1.0"
@@ -86,6 +88,27 @@ class MotorModel:
         self._seq = 0
         self._energy_kwh = 0.0
         self._temp_c = AMBIENT_C + self._warm_rise()
+        self._faults: dict[FaultType, tuple[Fault, float]] = {}  # fault, simulated start time
+
+    @property
+    def faults(self) -> list[Fault]:
+        """Faults currently injected."""
+        return [fault for fault, _ in self._faults.values()]
+
+    def inject(self, fault: Fault) -> None:
+        """Start a fault now; a second one of the same type replaces the first."""
+        self._faults[fault.type] = (fault, self.t)
+
+    def clear_faults(self) -> None:
+        """Remove every fault. The temperature then recovers at its natural pace."""
+        self._faults.clear()
+
+    def _level(self, fault_type: FaultType) -> float:
+        """Current strength of a fault, 0 when it is not injected."""
+        if fault_type not in self._faults:
+            return 0.0
+        fault, started = self._faults[fault_type]
+        return fault.level(self.t - started)
 
     def step(self) -> dict:
         """Advance one simulated second and return one schema v1 payload."""
@@ -93,13 +116,19 @@ class MotorModel:
         phase, phase_t, load = self._duty_point()
         running = phase != "stopped"
 
+        bearing = self._level(FaultType.BEARING_FRICTION)
+        imbalance = self._level(FaultType.PHASE_IMBALANCE)
+        idle = self._level(FaultType.IDLE_RUNNING)
+
         volts = self._voltages()
+        volts[1] *= 1 - f.IMBALANCE_VOLT_DROP * imbalance
         pf = 0.0
         amps = [0.0, 0.0, 0.0]
         rpm = 0.0
         vib = 0.002
 
         if running:
+            load += (f.IDLE_LOAD - load) * idle
             load = max(0.0, load + 0.02 * math.sin(self.t / 7) + self._noise(0.005))
             current, pf = self._operating_point(load)
             rpm = p.sync_rpm - (p.sync_rpm - p.rated_rpm) * load
@@ -107,7 +136,13 @@ class MotorModel:
             if phase == "start":
                 factor, pf, speed = INRUSH[int(phase_t)]
                 current, rpm, vib = factor * p.rated_i, rpm * speed, vib * 1.6
-            amps = [current * k * (1 + self._noise(0.004)) for k in PHASE_SPREAD]
+            current *= 1 + f.BEARING_CURRENT_GAIN * bearing
+            rpm *= 1 - f.BEARING_RPM_DROP * bearing
+            vib *= 1 + f.BEARING_VIB_GAIN * bearing
+            amps = [
+                current * spread * (1 + shift * imbalance) * (1 + self._noise(0.004))
+                for spread, shift in zip(PHASE_SPREAD, f.IMBALANCE_CURRENT)
+            ]
             rpm += self._noise(1.0)
 
         va = sum(v * i for v, i in zip(volts, amps))
@@ -136,6 +171,7 @@ class MotorModel:
         }
         if running:
             payload["pf"] = round(pf, 3)  # undefined without current, so omitted when stopped
+        self._drop_sensors(payload)
         self.t += STEP_S
         self._seq += 1
         return payload
@@ -183,9 +219,25 @@ class MotorModel:
         return total / CYCLE_S
 
     def _heat(self, current: float) -> None:
-        """First-order thermal model."""
-        target = AMBIENT_C + self._steady_rise(current)
-        self._temp_c += (target - self._temp_c) * STEP_S / THERMAL_TAU_S
+        """First-order thermal model. Fault heat only builds up while the motor runs."""
+        vent = self._level(FaultType.BLOCKED_VENTILATION)
+        bearing = self._level(FaultType.BEARING_FRICTION)
+        # BEARING_TEMP_C is the whole rise, so take the bearing's extra current back out here
+        target = AMBIENT_C + self._steady_rise(current / (1 + f.BEARING_CURRENT_GAIN * bearing))
+        if current > 0:
+            target += f.VENT_TEMP_C * vent + f.BEARING_TEMP_C * bearing
+        tau = THERMAL_TAU_S * (1 + f.VENT_TAU_GAIN * vent)
+        self._temp_c += (target - self._temp_c) * STEP_S / tau
+
+    def _drop_sensors(self, payload: dict) -> None:
+        """Sensor dropout: remove fields, as a device with a dead sensor would."""
+        level = self._level(FaultType.SENSOR_DROPOUT)
+        if level == 0:
+            return
+        fault, _ = self._faults[FaultType.SENSOR_DROPOUT]
+        for field in fault.fields:
+            if self._rng.random() < level:
+                payload.pop(field, None)
 
     def _noise(self, sigma: float) -> float:
         return self._rng.gauss(0.0, sigma)
