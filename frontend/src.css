@@ -389,3 +389,13 @@ input[type="range"] {
     grid-template-columns: 1fr;
   }
 }
+
+/* ---- P2: health explanation lists ---- */
+.table-panel ul {
+  margin: 0 0 12px;
+  padding-left: 20px;
+}
+.table-panel li {
+  margin: 4px 0;
+  line-height: 1.4;
+}

@@ -126,6 +126,12 @@ export function mount(root, { api, store }) {
   }
 
   function draw(data) {
+    handle.render(() => overlayOption(data));
+    drawTable(data);
+  }
+
+  /** Built on demand, so the colours are read from the current theme. */
+  function overlayOption(data) {
     const x = data.live.x;
     const accent = cssVar("--accent");
     const option = baseOption({ unit: data.unit, xName: "time since the start of the cycle (mm:ss)" });
@@ -162,8 +168,10 @@ export function mount(root, { api, store }) {
       },
     ];
     option.legend.data = ["Normal band", "Normal (median)", "Live"];
-    handle.chart.setOption(option, true);
+    return option;
+  }
 
+  function drawTable(data) {
     table.body.replaceChildren(
       data.deviations.length
         ? dataTable(

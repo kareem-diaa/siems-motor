@@ -1,6 +1,7 @@
-// Settings: data source, simulator controls (speed, mode, faults) and the session form.
+// Settings: data source, simulator controls (speed, mode, faults), the health model and the session form.
+// The page refreshes itself every 2 s. It must never overwrite a control the user is touching.
 
-import { el, tablePanel, dataTable, claimBadge, NO_CLAIM, toast, fmt } from "../ui.js";
+import { el, tablePanel, dataTable, claimBadge, claimOf, NO_CLAIM, toast, fmt } from "../ui.js";
 
 const FAULTS = [
   ["bearing_friction", "Bearing friction"],
@@ -10,6 +11,19 @@ const FAULTS = [
   ["sensor_dropout", "Sensor dropout"],
 ];
 const DROPOUT_FIELDS = ["vib_rms", "temp_c", "rpm", "p_w"];
+
+/** Set a form control from the server only while the user is not using it (focused or open). */
+function setIfIdle(control, value) {
+  if (document.activeElement === control) return;
+  if (control.value !== String(value)) control.value = value;
+}
+
+/** Replace a block's content only when `key` changed, so controls inside it are not rebuilt for nothing. */
+function redrawOnChange(holder, key, build) {
+  if (holder.dataset.key === key) return;
+  holder.dataset.key = key;
+  holder.replaceChildren(...build());
+}
 
 async function attempt(action, done) {
   try {
@@ -31,13 +45,13 @@ export function mount(root, { api, store }) {
     const config = h?.config ?? {};
     const radio = (value, label, enabled, extra) =>
       el("label", { class: "toolbar" }, el("input", { type: "radio", name: "source", disabled: !enabled, checked: h?.source === value }), label, extra ?? "");
-    sourceBody.replaceChildren(
+    redrawOnChange(sourceBody, JSON.stringify([h?.source, config]), () => [
       radio("simulator", "Simulator", true),
       radio("replay", "CSV replay (P5)", false),
       radio("serial", "USB serial (P3)", false, `port ${config.serial_port ?? "—"}, ${config.serial_baud ?? "—"} baud`),
       radio("mqtt", "MQTT (P4)", false, `host ${config.mqtt_host ?? "—"}:${config.mqtt_port ?? "—"}`),
       el("p", { class: "muted", text: "To change the source, set SIEMS_SOURCE and restart the server. Serial and MQTT arrive in P3 and P4." }),
-    );
+    ]);
   }
 
   // ---- simulator ----
@@ -66,6 +80,43 @@ export function mount(root, { api, store }) {
     ...faultRows,
     el("p", { class: "muted", text: "Severity 0 to 1 and ramp time are in simulated time. Faults apply to the simulator only." }),
   );
+
+  // ---- health model ----
+  const modelPanel = tablePanel({ title: "Health model", claim: NO_CLAIM });
+  const trainSelect = el("select");
+  const trainButton = el("button", { class: "btn primary", type: "button", text: "Train baseline", onclick: () =>
+    attempt(async () => {
+      if (!trainSelect.value) throw new Error("Choose a healthy session first. Record one below with condition = healthy.");
+      drawModel(await api.post("/api/model/train", { session_id: trainSelect.value }));
+    }, "Baseline trained") });
+  const modelInfo = el("div");
+  modelPanel.body.append(
+    el("div", { class: "toolbar" }, el("label", {}, "Healthy session: ", trainSelect), trainButton),
+    modelInfo,
+    el("p", { class: "muted", text: "The model learns what normal looks like from one healthy session (about 5 minutes or more of steady running). Motor-state and idle limits are calibrated from that same session." }),
+  );
+
+  function drawModel(info) {
+    const cal = info.calibration;
+    modelPanel.setClaim(claimOf(info.card?.baseline_claim ?? null));
+    const rows = [
+      ["Model", info.trained ? `trained ${new Date(info.card.trained_at * 1000).toLocaleString()} from session ${info.card.baseline_session_id} (${info.card.n_windows} windows)` : "Not trained: the Overview shows “Train baseline in Settings”."],
+      ["Features", info.trained ? info.card.features.join(", ") : "—"],
+      ["Limits from", cal.source === "baseline" ? "the healthy baseline" : el("span", {}, "the nameplate ", el("span", { class: "unverified", text: "Unverified input" }))],
+      ["Running current", `${fmt(cal.i_run_a, 2)} A (counts as running above ${fmt(cal.on_a, 2)} A)`],
+      ["Running power", cal.p_run_w === null ? "—" : `${fmt(cal.p_run_w, 0)} W`],
+      ["Idle limit", cal.idle_limit_w === null ? "—" : `below ${fmt(cal.idle_limit_w, 0)} W for ${fmt(cal.idle_min_s, 0)} s`],
+    ];
+    redrawOnChange(modelInfo, JSON.stringify(rows.map((r) => String(r[1].textContent ?? r[1]))), () => [dataTable(["", ""], rows)]);
+  }
+
+  async function refreshModel() {
+    try {
+      drawModel(await api.get("/api/model"));
+    } catch {
+      // keep what is shown
+    }
+  }
 
   // ---- sessions ----
   const form = {
@@ -100,6 +151,7 @@ export function mount(root, { api, store }) {
   async function refreshSessions() {
     store.health = await api.get("/api/health");
     const sessions = await api.get("/api/sessions");
+    drawTrainOptions(sessions);
     running.textContent = store.health.session ? `Recording: ${store.health.session.name}` : "No session is recording.";
     list.replaceChildren(
       sessions.length
@@ -112,17 +164,28 @@ export function mount(root, { api, store }) {
     );
   }
 
-  root.append(el("h2", { class: "page-title", text: "Settings" }), el("div", { class: "stack" }, source.element, sim.element, sessionPanel.element));
+  function drawTrainOptions(sessions) {
+    const healthy = sessions.filter((s) => s.condition === "healthy");
+    const key = healthy.map((s) => s.id).join();
+    if (trainSelect.dataset.key === key) return;
+    const keep = trainSelect.value;
+    trainSelect.dataset.key = key;
+    trainSelect.replaceChildren(...healthy.map((s) => el("option", { value: s.id, text: `${s.name} (${s.claim ?? "—"}, ${s.readings} readings)` })));
+    if (healthy.some((s) => s.id === keep)) trainSelect.value = keep;
+  }
+
+  root.append(el("h2", { class: "page-title", text: "Settings" }), el("div", { class: "stack" }, source.element, sim.element, modelPanel.element, sessionPanel.element));
 
   function drawSim() {
     const s = store.health?.simulator;
     sim.element.hidden = !s;
-    if (s) modeSelect.value = s.mode;
+    if (s) setIfIdle(modeSelect, s.mode);
     speedButtons.forEach((b, i) => b.classList.toggle("active", s?.speed === [1, 10, 60][i]));
   }
   drawSource();
   drawSim();
   refreshSessions();
-  const timer = setInterval(() => { drawSource(); drawSim(); }, 2000);
+  refreshModel();
+  const timer = setInterval(() => { drawSource(); drawSim(); refreshModel(); }, 2000);
   return { unmount: () => clearInterval(timer) };
 }

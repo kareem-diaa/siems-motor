@@ -12,9 +12,11 @@ const SESSION_CARDS = [
   { key: "mismatch_pct", title: "Difference to counter", unit: "%", digits: 1, note: "Integrated power vs device counter." },
 ];
 const IDLE_CARDS = [
-  { title: "Idle energy", unit: "kWh" },
-  { title: "Idle cost", unit: "EGP" },
-  { title: "Idle CO₂", unit: "kg" },
+  { key: "kwh", title: "Idle energy", unit: "kWh", digits: 4 },
+  { key: "egp", title: "Idle cost", unit: "EGP", digits: 3 },
+  { key: "usd", title: "Idle cost", unit: "USD", digits: 3 },
+  { key: "kgco2", title: "Idle CO₂", unit: "kg", digits: 4 },
+  { key: "seconds", title: "Idle time", unit: "s", digits: 0 },
 ];
 const SCENARIO_NAMES = { low: "Low", base: "Base", high: "High" };
 
@@ -22,7 +24,9 @@ export function mount(root, { api }) {
   let scope = "live";
   const scopeSelect = el("select");
   const cards = Object.fromEntries(SESSION_CARDS.map(({ key, ...o }) => [key, kpiCard({ ...o, claim: NO_CLAIM, spark: false })]));
-  const idle = IDLE_CARDS.map((o) => kpiCard({ ...o, claim: NO_CLAIM, spark: false, note: "Idle detection arrives in P2." }));
+  const idle = Object.fromEntries(IDLE_CARDS.map(({ key, ...o }) => [key, kpiCard({ ...o, claim: NO_CLAIM, spark: false })]));
+  const idleNote = el("p", { class: "muted" });
+  const projection = tablePanel({ title: "If it ran like this all year (Projected)", claim: "Projected" });
   const message = el("p", { class: "muted" });
   const factory = el("div", { class: "stack" });
 
@@ -32,7 +36,10 @@ export function mount(root, { api }) {
     el("h3", { text: "This run or session" }),
     el("div", { class: "kpi-grid" }, ...Object.values(cards).map((c) => c.element)),
     el("h3", { text: "Idle running" }),
-    el("div", { class: "kpi-grid" }, ...idle.map((c) => c.element)),
+    el("div", { class: "kpi-grid" }, ...Object.values(idle).map((c) => c.element)),
+    idleNote,
+    el("h3", { text: "Annual projection of this run or session" }),
+    projection.element,
     el("h3", { text: "Factory case: 55 kW compressor (not measured here)" }),
     factory,
   );
@@ -59,6 +66,28 @@ export function mount(root, { api }) {
       card.setClaim(claim);
       card.set(data.energy?.[key] ?? null);
     }
+    const found = data.energy?.idle ?? null;
+    for (const [key, card] of Object.entries(idle)) {
+      card.setClaim(found ? claim : NO_CLAIM);
+      card.set(found?.[key] ?? null);
+    }
+    idleNote.textContent = found
+      ? `Idle = running below ${fmt(found.limit_w, 0)} W (normal ${fmt(found.normal_w, 0)} W) for at least 20 s; ${found.episodes} episode(s). ` +
+        (data.calibration?.unverified ? "Limit from the unverified nameplate: train a baseline in Settings for a calibrated limit." : "Limit calibrated from the healthy baseline.")
+      : "No idle figure yet: not enough data or no power reference.";
+    drawProjection(data.energy?.projection ?? null);
+  }
+
+  /** The annual projection is its own panel: Projected values never share a card with the measured ones. */
+  function drawProjection(p) {
+    if (!p) return projection.body.replaceChildren(el("p", { class: "muted", text: "Not enough data yet." }));
+    const rows = [["Energy used", p], ...(p.idle ? [["Of which idle", p.idle]] : [])].map(([label, b]) => [
+      label, fmt(b.kwh, 1), fmt(b.egp, 0), fmt(b.usd, 1), fmt(b.kgco2, 1),
+    ]);
+    projection.body.replaceChildren(
+      dataTable(["", "kWh/yr", "EGP/yr", "USD/yr", "kgCO₂/yr"], rows, [1, 2, 3, 4]),
+      el("p", { class: "muted", text: `Formula: ${p.formula}. It assumes the whole year looks like this run, for the motor measured here, not the 55 kW compressor.` }),
+    );
   }
 
   async function loadFactory() {

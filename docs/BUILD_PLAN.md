@@ -88,7 +88,7 @@ Tasks
 **Acceptance test (≤ 2 min)**
 ```powershell
 python -m scripts.train_baseline --source simulator --minutes 15 --speed 60   # ~15 s
-pytest -q tests/test_health.py tests/test_energy.py tests/test_rules.py
+pytest -q backend/tests/test_health.py backend/tests/test_energy.py backend/tests/test_rules.py
 python -m scripts.smoke_p2
 #  PASS healthy: health median ≥ 85
 #  PASS bearing 0.7: health median ≤ 50 within 120 simulated s; top-3 contains vib_rms_mean
@@ -120,7 +120,7 @@ Tasks
 
 **Acceptance test (≤ 2 min)**
 ```powershell
-pytest -q tests/test_serial_source.py           # loop:// test, no hardware needed
+pytest -q backend/tests/test_serial_source.py           # loop:// test, no hardware needed
 cd firmware/siems-esp32; pio run                # builds (mock and real envs)
 # with an ESP32 plugged in, flashed with the mock env:
 python -m scripts.validate_stream --port COM5 --seconds 10   # ≥ 9 valid, 0 invalid

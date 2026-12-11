@@ -3,7 +3,7 @@
 Dashboard and data logger for the SIEMS clamp-on motor kit. It runs on one laptop, with no internet and no cloud.
 Rules and architecture: [CLAUDE.md](CLAUDE.md). Build phases: [docs/BUILD_PLAN.md](docs/BUILD_PLAN.md). Message format: [docs/SCHEMA.md](docs/SCHEMA.md).
 
-**Status: P1.** The simulator streams, stores and exports data, and the dashboard has seven pages (Overview, Trends, Baseline vs Live, Alerts, Energy, Fault Test Report, Settings). No hardware is needed.
+**Status: P2.** The simulator streams, stores and exports data, and the dashboard has seven pages (Overview, Trends, Baseline vs Live, Alerts, Energy, Fault Test Report, Settings). No hardware is needed.
 
 Quick demo: open Settings, pick speed ×10, then go to *Baseline vs Live*, press *Record baseline now* for a minute, stop it, and inject a bearing fault in Settings.
 
@@ -59,7 +59,15 @@ Invoke-WebRequest "http://localhost:8000/api/sessions/$($s.id)/export.csv" -OutF
 pytest -q
 python -m scripts.smoke_p0
 python -m scripts.smoke_p1
+python -m scripts.smoke_p2
 ```
+
+## Health score (P2)
+
+1. In Settings, record a session with condition **healthy** (5 minutes or more of steady running), stop it, choose it under **Health model** and press **Train baseline**. Or, with the simulator: `python -m scripts.train_baseline --source simulator --minutes 15 --speed 60` (the server picks the model up at its next start).
+2. The Overview gauge then shows the health score. It is computed only on steady running windows (30 s, every 5 s), never while the motor is stopped or starting.
+3. "Running", "loaded" and "idle" are calibrated from the baseline's own median current and power. The nameplate is used only until a baseline exists, and is shown as **Unverified input**.
+4. The model and its card (features, baseline session, claim label, calibration) are saved in `data/models/`.
 
 ## Settings
 

@@ -57,21 +57,26 @@ export function mount(root, { api }) {
     }
     message.hidden = data.n_raw > 0;
     message.textContent = "No data yet.";
-    const colors = [cssVar("--accent"), cssVar("--warn")];
     for (const { spec, panel, handle } of panels) {
       panel.setClaim(claimOf(data.claim));
-      const option = baseOption({ unit: spec.unit, xName: "seconds before the latest reading" });
-      option.series = spec.signals.map(([key, name], i) => ({
-        name,
-        type: "line",
-        showSymbol: false,
-        connectNulls: false,
-        color: colors[i],
-        data: data.x.map((x, j) => [x, data.series[key][j]]),
-      }));
-      option.dataZoom = [{ type: "inside" }];
-      handle.chart.setOption(option, true);
+      handle.render(() => trendOption(spec, data));
     }
+  }
+
+  /** Built on demand, so the colours are read from the current theme. */
+  function trendOption(spec, data) {
+    const colors = [cssVar("--accent"), cssVar("--warn")];
+    const option = baseOption({ unit: spec.unit, xName: "seconds before the latest reading" });
+    option.series = spec.signals.map(([key, name], i) => ({
+      name,
+      type: "line",
+      showSymbol: false,
+      connectNulls: false,
+      color: colors[i],
+      data: data.x.map((x, j) => [x, data.series[key][j]]),
+    }));
+    option.dataZoom = [{ type: "inside" }];
+    return option;
   }
 
   loadScopes().then(refresh);

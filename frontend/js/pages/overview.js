@@ -1,7 +1,16 @@
-// Live Overview: motor state, health placeholder, active alerts and live values with sparklines.
+// Live Overview: motor state, health score with its reasons, active alerts and live values.
 
-import { el, kpiCard, tablePanel, claimOf, NO_CLAIM } from "../ui.js";
+import { el, kpiCard, chartPanel, tablePanel, claimOf, fmt, NO_CLAIM } from "../ui.js";
+import { cssVar, makeChart } from "../charts.js";
 import { liveClaim } from "../store.js";
+
+// Why there may be no score. "ok" has a score; every other status shows "—" and says why.
+const STATUS_TEXT = {
+  no_model: "Train baseline in Settings.",
+  warming_up: "Collecting the first 30 s window.",
+  not_steady: "The motor is stopped or starting: health is paused until it runs steadily.",
+  incomplete: "A sensor the model needs is missing, so there is no score.",
+};
 
 // source: "reading" values come from the device, "derived" ones are computed by the backend.
 const KPIS = [
@@ -27,19 +36,92 @@ export function mount(root, { store, api, subscribe }) {
   const pill = el("span", { class: "state-pill", text: "—" });
   const header = el("div", { class: "toolbar" }, pill, el("span", { text: "Motor state, derived from the phase currents" }));
 
-  // Health score is built in P2. Until a model exists the card shows "—" with no claim.
-  const health = kpiCard({
-    title: "Health score",
-    unit: "/ 100",
-    claim: NO_CLAIM,
-    note: "Model not trained yet (P2).",
-    spark: false,
-  });
+  // Health score: a gauge from the trained model. Without a model or data it shows "—".
+  const gauge = chartPanel({ title: "Health score (0-100)", claim: NO_CLAIM, height: 250 });
+  const gaugeChart = makeChart(gauge.body);
+  const healthNote = el("p", { class: "kpi-note", text: STATUS_TEXT.no_model });
+  gauge.element.append(healthNote);
+  const why = tablePanel({ title: "Why this score", claim: NO_CLAIM });
+  let healthNow = null; // last /api/health/live answer
 
   const alertPanel = tablePanel({ title: "Active alerts", claim: NO_CLAIM });
   const cards = Object.fromEntries(KPIS.map(({ key, ...options }) => [key, kpiCard({ ...options, claim: NO_CLAIM })]));
-  const grid = el("div", { class: "kpi-grid" }, health.element, ...Object.values(cards).map((c) => c.element));
-  root.append(el("h2", { class: "page-title", text: "Live Overview" }), header, el("div", { class: "stack" }, alertPanel.element, grid));
+  const grid = el("div", { class: "kpi-grid" }, ...Object.values(cards).map((c) => c.element));
+  root.append(
+    el("h2", { class: "page-title", text: "Live Overview" }),
+    header,
+    el("div", { class: "stack" }, el("div", { class: "two-col" }, gauge.element, why.element), alertPanel.element, grid),
+  );
+
+  async function loadHealth() {
+    try {
+      healthNow = await api.get("/api/health/live");
+    } catch {
+      healthNow = null;
+    }
+    drawHealth();
+  }
+
+  function gaugeOption(score) {
+    const hasScore = Number.isFinite(score);
+    return {
+      animation: false,
+      series: [
+        {
+          type: "gauge",
+          min: 0,
+          max: 100,
+          startAngle: 200,
+          endAngle: -20,
+          radius: "92%",
+          axisLine: { lineStyle: { width: 22, color: [[0.5, cssVar("--bad")], [0.8, cssVar("--warn")], [1, cssVar("--ok")]] } },
+          pointer: { show: hasScore, width: 6, itemStyle: { color: cssVar("--text") } },
+          axisTick: { show: false },
+          splitLine: { show: false },
+          axisLabel: { color: cssVar("--muted"), distance: 28, fontSize: 14 },
+          anchor: { show: hasScore, size: 10, itemStyle: { color: cssVar("--text") } },
+          detail: {
+            valueAnimation: false,
+            offsetCenter: [0, "62%"],
+            fontSize: 44,
+            fontWeight: 700,
+            color: cssVar("--text"),
+            formatter: (v) => (hasScore ? fmt(v, 0) : "—"),
+          },
+          data: [{ value: hasScore ? score : 0 }],
+        },
+      ],
+    };
+  }
+
+  function drawHealth() {
+    const live = !store.silent && healthNow;
+    const ok = live && healthNow.status === "ok";
+    const claim = ok ? claimOf(healthNow.claim) : NO_CLAIM;
+    gauge.setClaim(claim);
+    why.setClaim(claim);
+    const score = ok ? healthNow.score : null;
+    gaugeChart.render(() => gaugeOption(score));
+    healthNote.textContent = ok
+      ? `${healthNow.band}: ≥ 80 Healthy, 50-79 Watch, below 50 Alert.`
+      : store.silent
+        ? "No data is arriving."
+        : (STATUS_TEXT[healthNow?.status] ?? STATUS_TEXT.no_model);
+    if (!ok) {
+      return why.body.replaceChildren(el("p", { class: "muted", text: "The reasons appear when a score is available." }));
+    }
+    const reasons = healthNow.contributors.filter((c) => c.significant);
+    why.body.replaceChildren(
+      el("h3", { text: "Top contributors" }),
+      reasons.length
+        ? el("ul", {}, reasons.map((c) => el("li", { text: c.text })))
+        : el("p", { class: "muted", text: "All features are within their normal range." }),
+      el("h3", { text: "Fault hints (rules, not diagnoses)" }),
+      healthNow.hints.length
+        ? el("ul", {}, healthNow.hints.map((h) => el("li", { text: h.text })))
+        : el("p", { class: "muted", text: "No fault pattern matches." }),
+    );
+  }
 
   async function loadAlerts() {
     try {
@@ -62,6 +144,7 @@ export function mount(root, { store, api, subscribe }) {
     pill.textContent = state ?? "—";
     pill.className = `state-pill ${state ? `state-${state}` : ""}`;
     alertPanel.setClaim(claim);
+    drawHealth();
     for (const { key, derived } of KPIS) {
       const card = cards[key];
       card.setClaim(claim);
@@ -72,13 +155,15 @@ export function mount(root, { store, api, subscribe }) {
   }
 
   const stop = subscribe(draw);
-  const timer = setInterval(loadAlerts, 2000);
+  const timer = setInterval(() => { loadAlerts(); loadHealth(); }, 2000);
   loadAlerts();
+  loadHealth();
   draw();
   return {
     unmount() {
       stop();
       clearInterval(timer);
+      gaugeChart.destroy();
     },
   };
 }

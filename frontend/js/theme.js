@@ -10,8 +10,12 @@ function saved() {
   }
 }
 
+/** Fired on window after the theme changed, so charts can pick up the new colours. */
+export const THEME_EVENT = "siems-theme";
+
 export function setTheme(theme) {
   document.documentElement.dataset.theme = theme;
+  window.dispatchEvent(new Event(THEME_EVENT));
   try {
     localStorage.setItem(KEY, theme);
   } catch {
