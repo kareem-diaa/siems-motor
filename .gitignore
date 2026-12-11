@@ -20,3 +20,7 @@ firmware/**/.pio/
 images/
 
 TEAM_WHATSAPP.md
+
+KICKOFF_PROMPT.md
+
+tools/
